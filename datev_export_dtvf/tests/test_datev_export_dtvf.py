@@ -4,6 +4,7 @@ import base64
 import csv
 import datetime
 import io
+import uuid
 import zipfile
 from unittest.mock import patch
 
@@ -172,6 +173,36 @@ class TestDatevExportDtvf(TransactionCase):
         accounts = [row["Konto"] for row in csv.DictReader(lines, delimiter=";")]
         self.assertIn(str(self.customer.id), accounts)
         self.assertEqual(len(accounts), len(set(accounts)))
+
+    def test_beleglink(self):
+        """Test moves with an attachment link to their document by GUID"""
+        attachment = self.env["ir.attachment"].create(
+            {
+                "name": "invoice.pdf",
+                "raw": b"%PDF-1.4",
+                "res_model": "account.move",
+                "res_id": self.move.id,
+            }
+        )
+        self.move.message_main_attachment_id = attachment
+        self.move.action_post()
+        self.wizard.journal_ids = self.journal
+        self.wizard.action_generate()
+        zip_buffer = io.BytesIO(base64.b64decode(self.wizard.file_data))
+        with zipfile.ZipFile(zip_buffer) as zip_file:
+            file_name = [
+                f for f in zip_file.namelist() if f.startswith("EXTF_Buchungsstapel")
+            ][0]
+            lines = zip_file.read(file_name).decode("utf-8-sig").splitlines()[1:]
+        rows = list(csv.DictReader(lines, delimiter=";"))
+        dbuuid = self.env["ir.config_parameter"].sudo().get_param("database.uuid")
+        guid = uuid.uuid5(uuid.UUID(dbuuid), str(self.move.id))
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(row["Beleglink"], f'BEDI "{guid}"')
+        # moves without attachment have no link
+        self.move.message_main_attachment_id = False
+        self.assertEqual(self.wizard._get_beleglink(self.move), "")
 
     def test_move_line_without_account(self):
         """
