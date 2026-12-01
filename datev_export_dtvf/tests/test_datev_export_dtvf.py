@@ -267,6 +267,27 @@ class TestDatevExportDtvf(TransactionCase):
             "424242",
         )
 
+    def test_partner_numbering_ee_master_data(self):
+        """Test the master data holds only the Personenkonten of the export"""
+        self._enable_ee_numbering()
+        other_partner = self.env["res.partner"].create({"name": "Revenue only"})
+        self.move.line_ids.filtered(
+            lambda line: line.account_id == self.account1
+        ).partner_id = other_partner
+        self.move.action_post()
+        self.wizard.journal_ids = self.journal
+        self.wizard.action_generate()
+        zip_buffer = io.BytesIO(base64.b64decode(self.wizard.file_data))
+        with zipfile.ZipFile(zip_buffer) as zip_file:
+            lines = (
+                zip_file.read("EXTF_DebKred_Stamm.csv")
+                .decode("utf-8-sig")
+                .splitlines()[2:]
+            )
+        accounts = [line.split(";")[0].strip('"') for line in lines]
+        # the customer only as debtor, the partner of the revenue line not at all
+        self.assertEqual(accounts, [str(10**4 + self.customer.id)])
+
     def test_partner_numbering_ee_export(self):
         """Test receivables are exported on the partner's DATEV account"""
         self._enable_ee_numbering()

@@ -4,6 +4,7 @@ import base64
 import io
 import string
 import zipfile
+from collections import defaultdict
 
 from odoo import api, exceptions, fields, models
 from odoo.fields import Domain
@@ -86,6 +87,7 @@ class DatevExportDtvfExport(models.Model):
             )[:2]
 
             partners = self.env["res.partner"].browse([])
+            partner_number_types = defaultdict(set)
 
             for date_range in this.period_ids:
                 moves = self.env["account.move"].search(
@@ -116,6 +118,10 @@ class DatevExportDtvfExport(models.Model):
                 writer.writeheader()
                 for move in moves:
                     writer.writerows(this._get_data_transaction(move))
+                for partner, number_types in this._get_partner_number_types(
+                    moves
+                ).items():
+                    partner_number_types[partner] |= number_types
 
                 filename = "EXTF_Buchungsstapel_{}.csv".format(
                     date_range.date_start.strftime("%Y%m%d")
@@ -133,8 +139,13 @@ class DatevExportDtvfExport(models.Model):
                 self.company_id.currency_id.name,
             )
             writer.writeheader()
-            for partner in partners:
-                writer.writerows(this._get_data_partner(partner))
+            if this.company_id.datev_partner_numbering in ("ee", "sequence"):
+                # only the Personenkonten used in the exported transactions
+                for partner, number_types in partner_number_types.items():
+                    writer.writerows(this._get_data_partner(partner, number_types))
+            else:
+                for partner in partners:
+                    writer.writerows(this._get_data_partner(partner))
             zip_file.writestr("EXTF_DebKred_Stamm.csv", writer.buffer.getvalue())
 
             accounts = self.env["account.account"].search(
@@ -283,7 +294,27 @@ class DatevExportDtvfExport(models.Model):
                 )
             yield data
 
-    def _get_data_partner(self, partner):
+    def _get_partner_number_types(self, moves):
+        """Return the partner number types (customer, supplier) used for
+        the receivable/payable lines of moves, per partner"""
+        number_types = {
+            "asset_receivable": "customer",
+            "liability_payable": "supplier",
+        }
+        result = defaultdict(set)
+        for move_line in moves.line_ids:
+            number_type = number_types.get(move_line.account_id.account_type)
+            if (
+                number_type
+                and move_line.partner_id
+                and (move_line.debit or move_line.credit)
+            ):
+                result[move_line.partner_id].add(number_type)
+        return result
+
+    def _get_data_partner(self, partner, number_types=None):
+        """Yield the partner's rows, one per number type in number_types,
+        or the legacy rows if number_types is None"""
         data = {
             "Konto": self._get_partner_number(partner, "customer")
             or self._get_partner_number(partner, "supplier")
@@ -319,6 +350,13 @@ class DatevExportDtvfExport(models.Model):
             if partner.lang[:2] == "it"
             else "5",
         }
+        if number_types is not None:
+            for number_type in ("customer", "supplier"):
+                if number_type in number_types:
+                    yield dict(
+                        data, Konto=self._get_partner_number(partner, number_type)
+                    )
+            return
         yield data
         if self._get_partner_number(partner, "customer") and self._get_partner_number(
             partner, "supplier"
